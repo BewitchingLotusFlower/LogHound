@@ -1,2 +1,128 @@
-﻿// See https://aka.ms/new-console-template for more information
-Console.WriteLine("Hello, World!");
+using LogHound.Core;
+
+if (args.Length == 0 || string.IsNullOrWhiteSpace(args[0]) || args[0].StartsWith("--"))
+{
+    Console.Error.WriteLine("Укажите путь к файлу лога первым аргументом.");
+    return 1;
+}
+
+var path = args[0];
+
+// Значения по умолчанию
+var codes = new HashSet<int> { 401 };
+var threshold = 5;
+var windowSeconds = 60;
+
+// Разбор параметров командной строки
+for (int i = 1; i < args.Length; i++)
+{
+    switch (args[i])
+    {
+        case "--codes":
+            if (i + 1 >= args.Length)
+            {
+                Console.Error.WriteLine("Не указано значение для параметра --codes.");
+                return 1;
+            }
+
+            var rawCodes = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (rawCodes.Length == 0)
+            {
+                Console.Error.WriteLine("Параметр --codes не может быть пустым.");
+                return 1;
+            }
+
+            codes.Clear();
+            foreach (var rawCode in rawCodes)
+            {
+                if (!int.TryParse(rawCode, out var code))
+                {
+                    Console.Error.WriteLine($"Некорректный код ответа в --codes: «{rawCode}».");
+                    return 1;
+                }
+                codes.Add(code);
+            }
+            break;
+
+        case "--threshold":
+            if (i + 1 >= args.Length || !int.TryParse(args[++i], out threshold))
+            {
+                Console.Error.WriteLine("Параметр --threshold должен быть целым числом.");
+                return 1;
+            }
+            if (threshold < 1)
+            {
+                Console.Error.WriteLine("Параметр --threshold не может быть меньше 1.");
+                return 1;
+            }
+            break;
+
+        case "--window":
+            if (i + 1 >= args.Length || !int.TryParse(args[++i], out windowSeconds))
+            {
+                Console.Error.WriteLine("Параметр --window должен быть целым числом.");
+                return 1;
+            }
+            if (windowSeconds < 0)
+            {
+                Console.Error.WriteLine("Параметр --window не может быть отрицательным.");
+                return 1;
+            }
+            break;
+
+        default:
+            Console.Error.WriteLine($"Неизвестный параметр: «{args[i]}».");
+            return 1;
+    }
+}
+
+long total = 0;
+long parsed = 0;
+var entries = new List<LogEntry>();
+
+try
+{
+    foreach (var line in File.ReadLines(path))
+    {
+        total++;
+        var entry = LogParser.Parse(line);
+        if (entry is not null)
+        {
+            parsed++;
+            entries.Add(entry);
+        }
+    }
+}
+catch (IOException exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+{
+    Console.Error.WriteLine($"Файл не найден: {path}");
+    return 1;
+}
+catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+                                    or ArgumentException or NotSupportedException)
+{
+    Console.Error.WriteLine($"Не удалось прочитать файл «{path}»: {exception.Message}");
+    return 1;
+}
+
+Console.WriteLine($"Всего строк: {total}");
+Console.WriteLine($"Разобрано: {parsed}");
+Console.WriteLine($"Не разобрано: {total - parsed}");
+
+var detector = new FailedRequestDetector();
+var findings = detector.Detect(entries, codes, threshold, TimeSpan.FromSeconds(windowSeconds));
+
+if (findings.Count == 0)
+{
+    Console.WriteLine("Аномалий не обнаружено.");
+}
+else
+{
+    Console.WriteLine($"Найдено аномалий: {findings.Count}");
+    foreach (var finding in findings)
+    {
+        Console.WriteLine($"{finding.Ip} — {finding.Count} запросов ({finding.First:O} .. {finding.Last:O})");
+    }
+}
+
+return 0;
